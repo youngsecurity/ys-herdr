@@ -42,6 +42,10 @@ pub(super) struct ClientState {
     pub(super) host_theme_updates: Vec<crate::protocol::ClientHostThemeUpdate>,
     pub(super) direct_mouse_capture_preference: bool,
     pub(super) shell_mouse_capture_preference: bool,
+    /// Compiled superset of link handler patterns of enabled plugins in this host's plugin
+    /// registry. `None` means ownership is unknown (not a local shell client, a server with
+    /// another config directory, not loaded yet, or the registry is unreadable).
+    pub(super) plugin_link_patterns: Option<Vec<regex::Regex>>,
     pub(super) direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState,
     pub(super) pane_keyboard_report_all: bool,
     pub(super) keyboard_report_all_active: bool,
@@ -111,6 +115,7 @@ impl ClientState {
             host_theme_updates: Vec::new(),
             direct_mouse_capture_preference: false,
             shell_mouse_capture_preference: false,
+            plugin_link_patterns: None,
             direct_keyboard_protocol: Default::default(),
             pane_keyboard_report_all: false,
             keyboard_report_all_active: false,
@@ -148,6 +153,36 @@ impl ClientState {
 
     pub(super) fn request_repaint(&mut self) {
         self.repaint_pending = true;
+    }
+
+    /// Replace the known plugin link claims. Returns whether host link output may change.
+    pub(super) fn set_plugin_link_patterns(
+        &mut self,
+        patterns: plugin_links::PluginLinkPatterns,
+    ) -> bool {
+        let next = match patterns {
+            Ok(patterns) => Some(plugin_links::compile_patterns(&patterns)),
+            Err(error) => {
+                warn!(%error, "plugin link handlers are unknown; withholding host hyperlinks");
+                None
+            }
+        };
+        let changed =
+            !plugin_links::same_patterns(self.plugin_link_patterns.as_deref(), next.as_deref());
+        self.plugin_link_patterns = next;
+        changed
+    }
+
+    fn host_link_policy(&self) -> plugin_links::HostLinkPolicy<'_> {
+        let local_endpoint_active = self
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.endpoint_is_active(&endpoint::ClientEndpointId::Local));
+        plugin_links::host_link_policy(
+            self.shell_mouse_capture_preference,
+            local_endpoint_active,
+            self.plugin_link_patterns.as_deref(),
+        )
     }
 
     pub(super) fn freeze_presentation(&mut self) {
@@ -565,11 +600,9 @@ impl ClientState {
             frame: mut frame_data,
             graphics,
         } = frame_data.into();
-        // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
-        // Keep semantic links internally and restore native links when capture is off.
-        if self.shell_mouse_capture_preference {
-            frame_data.hyperlinks.clear();
-        }
+        // With capture enabled, host OSC 8 intercepts Ctrl+click before plugins, so links an
+        // enabled plugin might claim are withheld. Unknown ownership withholds every host link.
+        plugin_links::apply_host_link_policy(self.host_link_policy(), &mut frame_data);
         let frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)
         } else {

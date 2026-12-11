@@ -93,6 +93,12 @@ pub fn try_load() -> std::io::Result<Vec<InstalledPluginInfo>> {
     read(Ok)
 }
 
+/// Read the registry without the registry lock. Writes replace the file atomically, so
+/// read-only observers that must never block or create files can skip the lock.
+pub(crate) fn try_load_unlocked() -> std::io::Result<Vec<InstalledPluginInfo>> {
+    load_from_path_strict(&registry_path())
+}
+
 pub(crate) fn read<T>(
     operation: impl FnOnce(Vec<InstalledPluginInfo>) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
