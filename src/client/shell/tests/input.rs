@@ -863,7 +863,16 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
         "https://example.test",
         "obsidian://open?vault=meta&file=note.md",
     ] {
-        for draw_host_cursor in [false, true] {
+        // Plugin link ownership: unknown, known without claims, and known claiming this link.
+        let ownership = [
+            (None, false),
+            (Some(Vec::new()), true),
+            (Some(vec![format!("^{}", regex::escape(uri))]), false),
+        ];
+        for (draw_host_cursor, (claims, unclaimed)) in [false, true]
+            .into_iter()
+            .flat_map(|draw| ownership.clone().map(move |owner| (draw, owner)))
+        {
             let mut state =
                 ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
             state.set_snapshot(Box::new(snapshot()));
@@ -889,6 +898,9 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
             let y = hit.inner_rect.y;
             let mut client = crate::client::state::ClientState::test_new();
             client.draw_host_cursor = draw_host_cursor;
+            if let Some(claims) = claims {
+                client.set_plugin_link_patterns(Ok(claims));
+            }
             let mut terminal = crate::ghostty::Terminal::new(106, 20, 0).unwrap();
             for (phase, (capture, repaint)) in [
                 (false, false),
@@ -924,8 +936,8 @@ fn styled_client_composition_preserves_pane_hyperlinks() {
                 terminal.write(&output);
                 assert_eq!(
                     terminal.viewport_hyperlink_uri(x, u32::from(y)).unwrap(),
-                    (!capture).then_some(uri.to_owned()),
-                    "host link ownership must follow configured capture for {uri}"
+                    (!capture || unclaimed).then_some(uri.to_owned()),
+                    "host link ownership must follow capture and plugin claims for {uri}"
                 );
                 let (_, label) = terminal.screen_cell(x, u32::from(y)).unwrap();
                 assert_eq!(label, expected.chars().map(u32::from).collect::<Vec<_>>());

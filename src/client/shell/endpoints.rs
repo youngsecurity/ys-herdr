@@ -479,6 +479,11 @@ impl ClientShellState {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_active_endpoint_for_test(&mut self, endpoint_id: ClientEndpointId) {
+        self.active_endpoint_id = endpoint_id;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_snapshot(&mut self, snapshot: Box<ClientShellSnapshot>) {
         let endpoint_id = self.active_endpoint_id.clone();
         self.set_endpoint_snapshot(&endpoint_id, snapshot);

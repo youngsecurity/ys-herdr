@@ -31,6 +31,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod plugin_links;
 mod shell;
 mod shell_runtime;
 mod startup;
@@ -451,6 +452,14 @@ async fn run_client_loop(
     let draw_host_cursor = attach_escape.is_none() && should_draw_host_cursor(config.host_cursor);
     let is_remote_client = is_remote_client_process();
     let local_unavailable = initial.is_none();
+    // The plugin registry is host-global; only a shell client on the Local server's host may
+    // read it, and only when that server shares this client's config directory. Load before
+    // the first frame so host links do not flash at attach.
+    let initial_plugin_link_patterns = (config.shell_config.is_some()
+        && !is_remote_client
+        && attach_escape.is_none()
+        && plugin_links::local_registry_trusted())
+    .then(plugin_links::load_patterns);
 
     let mut state = ClientState {
         blit_encoder: render_ansi::BlitEncoder::new(),
@@ -461,6 +470,7 @@ async fn run_client_loop(
         host_theme_updates: Vec::new(),
         direct_mouse_capture_preference: attach_escape.is_some() && config.mouse_capture_active,
         shell_mouse_capture_preference: config.mouse_capture_active,
+        plugin_link_patterns: None,
         direct_keyboard_protocol: crate::terminal_modes::DirectHostKeyboardState::default(),
         pane_keyboard_report_all: false,
         keyboard_report_all_active: false,
@@ -492,6 +502,9 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     };
+    if let Some(patterns) = initial_plugin_link_patterns.clone() {
+        state.set_plugin_link_patterns(patterns);
+    }
     let mut federated = endpoint_catalog.has_enabled_ssh();
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
@@ -666,6 +679,9 @@ async fn run_client_loop(
     if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
     }
+    if let Some(initial) = initial_plugin_link_patterns {
+        plugin_links::watch_patterns(event_tx.clone(), should_quit.clone(), initial);
+    }
 
     // This (foreground) client owns the prefix ASCII input-source switch
     // (implemented on macOS and Windows; a no-op on other platforms).
@@ -825,6 +841,22 @@ async fn run_client_loop(
 
         match event {
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::PluginLinkPatterns(patterns) => {
+                // The blit diff compares host link targets, so a recomposed frame repaints
+                // exactly the cells whose link ownership changed. A frozen presentation
+                // must not compose (it mutates host graphics state) and picks the change
+                // up from the forced repaint when it unfreezes.
+                if state.set_plugin_link_patterns(patterns) && state.shell_mouse_capture_preference
+                {
+                    let frozen = state.presentation_frozen;
+                    let size = state.reported_size;
+                    if let Some(frame) = state.shell.as_mut().and_then(|shell| {
+                        (!frozen).then(|| shell.compose(size.0, size.1)).flatten()
+                    }) {
+                        state.present_frame(frame);
+                    }
+                }
+            }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
