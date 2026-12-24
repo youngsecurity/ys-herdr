@@ -169,6 +169,16 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
         return Ok(1);
     }
 
+    // Refuse before writing the config: `channel set` ends in a self-update.
+    if let Some(refusal) = crate::update::fork_self_update_refusal(
+        crate::build_info::is_fork_build(),
+        &crate::build_info::version(),
+    ) {
+        eprintln!("{refusal}");
+        eprintln!("Herdr update channel left unchanged.");
+        return Ok(1);
+    }
+
     let path = crate::config::config_path();
     let content = if path.exists() {
         std::fs::read_to_string(&path)?
@@ -1086,6 +1096,25 @@ mod tests {
             None
         );
         assert_eq!(super::channel_set_rejection("preview", None), None);
+    }
+
+    #[test]
+    fn channel_set_refuses_fork_builds_before_writing_config() {
+        if !crate::build_info::is_fork_build() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("herdr-cli-fork-channel-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+
+        let exit_code = super::channel_set(&["stable".to_string()]).unwrap();
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        assert_eq!(exit_code, 1);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

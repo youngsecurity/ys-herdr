@@ -2514,7 +2514,24 @@ fn preview_assets_for_build<'a>(
     Ok((build.protocol, &build.assets))
 }
 
+/// Upstream manifests never list fork builds, so do not fetch them for one.
+fn fork_remote_release_asset_refusal(fork: bool, version: &str, asset_key: &str) -> Option<String> {
+    fork.then(|| {
+        format!(
+            "herdr {version} is a fork build; upstream publishes no {asset_key} binary for it. Set {REMOTE_BINARY_ENV_VAR} to a fork build of herdr for {asset_key} (fork releases: {}) or install it on the remote host manually",
+            crate::build_info::FORK_RELEASES_URL
+        )
+    })
+}
+
 fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
+    if let Some(refusal) = fork_remote_release_asset_refusal(
+        crate::build_info::is_fork_build(),
+        &current_version(),
+        asset_key,
+    ) {
+        return Err(io::Error::other(refusal));
+    }
     if crate::build_info::is_preview() {
         let build_id = crate::build_info::build_id().ok_or_else(|| {
             io::Error::other("preview client has no build id; set HERDR_REMOTE_BINARY or install Herdr on the remote manually")
@@ -5554,6 +5571,40 @@ function Get-Process {
             "--expected-protocol {CURRENT_PROTOCOL} --expected-version {}",
             current_version()
         )));
+    }
+
+    #[test]
+    fn fork_remote_release_asset_refusal_explains_remote_binary_override() {
+        assert_eq!(
+            fork_remote_release_asset_refusal(false, "0.9.5", "linux-aarch64"),
+            None
+        );
+        let refusal =
+            fork_remote_release_asset_refusal(true, "0.9.5+ys.1", "linux-aarch64").unwrap();
+        assert!(refusal.contains("0.9.5+ys.1 is a fork build"), "{refusal}");
+        assert!(
+            refusal.contains("upstream publishes no linux-aarch64 binary"),
+            "{refusal}"
+        );
+        assert!(refusal.contains(REMOTE_BINARY_ENV_VAR), "{refusal}");
+        assert!(
+            refusal.contains(crate::build_info::FORK_RELEASES_URL),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn remote_release_asset_refuses_fork_builds_without_fetching_manifest() {
+        if !crate::build_info::is_fork_build() {
+            return;
+        }
+        let Err(err) = remote_release_asset("linux-aarch64") else {
+            panic!("fork builds must not resolve an upstream release asset");
+        };
+        assert_eq!(
+            Some(err.to_string()),
+            fork_remote_release_asset_refusal(true, &current_version(), "linux-aarch64")
+        );
     }
 
     #[test]

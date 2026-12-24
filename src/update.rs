@@ -29,6 +29,9 @@ const HERDR_UPDATE_COMMAND: &str = "herdr update";
 const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
 const MISE_UPDATE_COMMAND: &str = "mise upgrade herdr";
 const NIX_UPDATE_COMMAND: &str = "update through Nix";
+// Keep in sync with `crate::build_info::FORK_RELEASES_URL` (checked by a unit test).
+const FORK_UPDATE_COMMAND: &str =
+    "install a fork release from https://github.com/youngsecurity/ys-herdr/releases";
 const MISE_INSTALLS_DIR_ENV: &str = "MISE_INSTALLS_DIR";
 const FAKE_UPDATE_VERSION_ENV: &str = "HERDR_FAKE_UPDATE_VERSION";
 const FAKE_UPDATE_NOTES_VERSION_ENV: &str = "HERDR_FAKE_UPDATE_NOTES_VERSION";
@@ -72,6 +75,12 @@ pub struct Version {
 impl Version {
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.strip_prefix('v').unwrap_or(s);
+        // SemVer build metadata (`+...`) is accepted and ignored for ordering.
+        let s = match s.split_once('+') {
+            Some((core, metadata)) if is_valid_build_metadata(metadata) => core,
+            Some(_) => return None,
+            None => s,
+        };
         let parts: Vec<&str> = s.split('.').collect();
         if parts.len() != 3 {
             return None;
@@ -86,6 +95,13 @@ impl Version {
     pub fn current() -> Self {
         Self::parse(crate::build_info::BASE_VERSION).expect("invalid CARGO_PKG_VERSION")
     }
+}
+
+fn is_valid_build_metadata(metadata: &str) -> bool {
+    !metadata.is_empty()
+        && metadata
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
 }
 
 impl std::fmt::Display for Version {
@@ -1882,6 +1898,9 @@ fn print_running_session_update_outcomes(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn update_install_command() -> &'static str {
+    if let Some(command) = fork_update_install_command(crate::build_info::is_fork_build()) {
+        return command;
+    }
     if is_homebrew_managed_install() {
         HOMEBREW_UPDATE_COMMAND
     } else if is_mise_managed_install() {
@@ -1908,8 +1927,31 @@ pub(crate) fn update_install_instruction(install_command: &str) -> String {
         NIX_UPDATE_COMMAND => {
             "detach, update through Nix, then run Herdr again to reconnect".to_string()
         }
+        FORK_UPDATE_COMMAND => {
+            "detach, install a fork release from https://github.com/youngsecurity/ys-herdr/releases, then run Herdr again to reconnect".to_string()
+        }
         command => format!("detach, run `{command}`, then run Herdr again to reconnect"),
     }
+}
+
+/// Fork builds never point users at `herdr update`, which would fetch upstream.
+fn fork_update_install_command(fork: bool) -> Option<&'static str> {
+    fork.then_some(FORK_UPDATE_COMMAND)
+}
+
+/// Fork builds must not fetch or install upstream binaries over themselves.
+pub(crate) fn fork_self_update_refusal(fork: bool, version: &str) -> Option<String> {
+    fork.then(|| {
+        format!(
+            "self-update is disabled for fork builds (herdr {version}); install fork releases from {}",
+            crate::build_info::FORK_RELEASES_URL
+        )
+    })
+}
+
+/// Fork builds skip the upstream background update check and its re-checks.
+pub(crate) fn upstream_update_check_allowed(fork: bool) -> bool {
+    !fork
 }
 
 fn is_homebrew_managed_install() -> bool {
@@ -2107,6 +2149,15 @@ fn homebrew_cellar_keg_root(path: &Path) -> Option<PathBuf> {
 
 /// Manual self-update command (`herdr update`).
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+    // Checked before the package-manager refusals: their guidance (for example
+    // `brew upgrade herdr`) would install upstream over a fork build.
+    if let Some(refusal) = fork_self_update_refusal(
+        crate::build_info::is_fork_build(),
+        &crate::build_info::version(),
+    ) {
+        return Err(refusal);
+    }
+
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2364,6 +2415,19 @@ pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
                 version: version.to_string(),
                 install_command: update_install_command().to_string(),
             });
+        }
+        return;
+    }
+
+    if !upstream_update_check_allowed(crate::build_info::is_fork_build()) {
+        static FORK_SKIP_LOGGED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !FORK_SKIP_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(
+                version = %crate::build_info::version(),
+                releases = crate::build_info::FORK_RELEASES_URL,
+                "fork build: skipping upstream update check"
+            );
         }
         return;
     }
@@ -2728,6 +2792,89 @@ mod tests {
         assert_eq!(Version::parse("1.2"), None);
         assert_eq!(Version::parse("abc"), None);
         assert_eq!(Version::parse(""), None);
+    }
+
+    #[test]
+    fn parse_version_accepts_and_ignores_build_metadata() {
+        let fork = Version::parse("0.9.5+ys.1").unwrap();
+        assert_eq!(fork, Version::parse("0.9.5").unwrap());
+        assert!(fork < Version::parse("0.9.6").unwrap());
+        assert!(fork > Version::parse("0.9.4").unwrap());
+        assert_eq!(fork.to_string(), "0.9.5");
+        assert_eq!(Version::parse("v0.9.5+ys.12"), Version::parse("0.9.5"));
+        assert_eq!(Version::parse("1.2.3+build-7.Z"), Version::parse("1.2.3"));
+    }
+
+    #[test]
+    fn parse_version_rejects_malformed_versions_and_metadata() {
+        for value in [
+            "0.9",
+            "0.9.5.1",
+            "a.b.c",
+            "",
+            "0.9.5+",
+            "0.9.5+ys/1",
+            "0.9.5+ys.1+2",
+            "0.9+ys.1",
+            "0.9.5.1+ys.1",
+            "+ys.1",
+        ] {
+            assert_eq!(Version::parse(value), None, "{value:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn fork_self_update_refusal_only_applies_to_fork_builds() {
+        assert_eq!(fork_self_update_refusal(false, "0.9.5"), None);
+        let refusal = fork_self_update_refusal(true, "0.9.5+ys.1").unwrap();
+        assert!(refusal.starts_with("self-update is disabled"), "{refusal}");
+        assert!(refusal.contains("0.9.5+ys.1"), "{refusal}");
+        assert!(
+            refusal.contains(crate::build_info::FORK_RELEASES_URL),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn upstream_update_check_is_skipped_only_for_fork_builds() {
+        assert!(upstream_update_check_allowed(false));
+        assert!(!upstream_update_check_allowed(true));
+    }
+
+    #[test]
+    fn fork_update_install_command_points_at_fork_releases() {
+        assert_eq!(fork_update_install_command(false), None);
+        let command = fork_update_install_command(true).unwrap();
+        assert!(command.contains(crate::build_info::FORK_RELEASES_URL));
+        assert!(!command.contains(HERDR_UPDATE_COMMAND));
+        let instruction = update_install_instruction(command);
+        assert_eq!(
+            instruction,
+            "detach, install a fork release from https://github.com/youngsecurity/ys-herdr/releases, then run Herdr again to reconnect"
+        );
+        assert!(!instruction.contains(HERDR_UPDATE_COMMAND));
+    }
+
+    #[test]
+    fn current_update_install_command_matches_build_kind() {
+        let command = update_install_command();
+        if crate::build_info::is_fork_build() {
+            assert_eq!(command, FORK_UPDATE_COMMAND);
+        } else {
+            assert_ne!(command, FORK_UPDATE_COMMAND);
+        }
+    }
+
+    #[test]
+    fn self_update_refuses_fork_builds_before_any_work() {
+        if !crate::build_info::is_fork_build() {
+            return;
+        }
+        let err = self_update(SelfUpdateOptions::default()).unwrap_err();
+        assert_eq!(
+            Some(err),
+            fork_self_update_refusal(true, &crate::build_info::version())
+        );
     }
 
     #[test]

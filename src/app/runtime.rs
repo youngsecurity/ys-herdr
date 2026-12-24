@@ -103,11 +103,10 @@ impl App {
             return;
         }
 
-        self.next_auto_update_check = self
-            .state
-            .update_available
-            .is_none()
-            .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL);
+        // Fork builds skip upstream checks, so they never re-arm the timer.
+        self.next_auto_update_check = (self.state.update_available.is_none()
+            && crate::update::upstream_update_check_allowed(crate::build_info::is_fork_build()))
+        .then_some(Instant::now() + AUTO_UPDATE_CHECK_INTERVAL);
 
         if self.state.update_available.is_some() {
             return;
