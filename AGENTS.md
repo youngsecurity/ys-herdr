@@ -316,6 +316,19 @@ The Windows archive must contain `herdr.exe` and its app-local ConPTY runtime. D
 
 `nix/package.nix` imports `Cargo.lock` directly with `cargoLock.lockFile`, so release version bumps do not require a separate Nix cargo hash update. If Cargo git dependencies are added later, add the required `cargoLock.outputHashes` entries as part of that dependency change.
 
+### Fork releases (youngsecurity/ys-herdr)
+
+This subsection applies only in the `youngsecurity/ys-herdr` fork, where it replaces the release steps above. The fork owner cuts fork releases.
+
+Young Security maintains this fork and ships its own fixes without waiting for upstream. Fork releases are versioned `X.Y.Z+ys.N`: `X.Y.Z` is the upstream base the release was cut on and `N` is the fork counter. Another fork release on the same base increments `N`. Adopting a newer upstream base resets `N` to 1. Never publish a bare `X.Y.Z` from the fork.
+
+- The version lives in `Cargo.toml` and in the `herdr` entry of `Cargo.lock`. It changes only in one `chore(release): X.Y.Z+ys.N` commit. That commit also moves `## Unreleased` in `CHANGELOG.md` into `## [X.Y.Z+ys.N] - <date>` with `python3 scripts/changelog.py prepare --version X.Y.Z+ys.N` and copies the file to `docs/next/CHANGELOG.md`.
+- Work lands on `dev-joe` through pull requests, and `master` is then fast-forwarded to `dev-joe`. Use fast-forwards or Conventional Commit merge subjects, because CI rejects default `Merge pull request` subjects on `master`.
+- Tag the release commit with an annotated `vX.Y.Z+ys.N` tag. `just release`, `scripts/release.py`, and `release.yml` are upstream's: they reject `+ys` versions or run only in `herdrdev/herdr`, so the fork does not use them.
+- Build the Linux assets with the `Build artifacts (manual)` workflow at the tag, using `build_group=linux`, `libghostty_optimize=ReleaseFast`, and `libghostty_simd=true`. Create the GitHub Release by hand with the body from `python3 scripts/changelog.py extract --version X.Y.Z+ys.N` and the assets `herdr-linux-x86_64`, `herdr-linux-aarch64`, and `SHA256SUMS`.
+- Fork builds never self-update. `herdr update` and `herdr channel set` refuse, and the server does not check herdr.dev for new versions. Install fork releases by hand from https://github.com/youngsecurity/ys-herdr/releases.
+- The fork has none of upstream's secrets. Workflows that need them, such as `Close pending-release issues` and `Trigger Website Deploy`, cannot work here.
+
 ## External contributor guardrail
 
 Before opening an issue, opening a PR, or pushing branches to this repository, verify the acting GitHub account. Check `gh auth status`, confirm the configured remote is the canonical `herdrdev/herdr` repository, confirm the username appears in `.github/MAINTAINERS`, and verify write access through the repository permissions returned by GitHub. If any condition fails or cannot be determined, treat the human as an *external contributor* unless this is clearly a private or custom fork.
