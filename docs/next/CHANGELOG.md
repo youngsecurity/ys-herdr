@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.5+ys.1] - 2026-12-24
+
+This is the first Young Security fork release, cut on upstream v0.9.5. Fork versions are `X.Y.Z+ys.N`: the upstream base plus a fork counter. Install fork releases by hand from https://github.com/youngsecurity/ys-herdr/releases. The link fix below is in the client, so replace the binary and reattach. The running server does not need a restart.
+
+### Changed
+- `herdr update` and `herdr channel set` are off on fork builds, because they would install an upstream binary over the fork. Both now refuse and name the fork releases page, and a fork server no longer checks herdr.dev for new versions. (youngsecurity/dotagents#17)
+- On fork builds, adding a remote machine of another platform asks for `HERDR_REMOTE_BINARY` instead of looking for the fork version among upstream releases. Remote machines of the same platform are still set up from the local binary.
+
+### Fixed
+- With mouse capture on, Ctrl+click on a link that wraps onto more than one row opens the whole URL in terminals that handle the click themselves, such as Windows Terminal. Links a plugin handles still go to the plugin. Wrapped links printed as plain text, without a hyperlink, still open one row at a time. (youngsecurity/ys-herdr#11, youngsecurity/ys-herdr#12)
+
 ## [0.9.5] - 2026-10-14
 
 This is a hotfix release for v0.9.4. See the v0.9.4 notes for the full feature release: https://github.com/herdrdev/herdr/releases/tag/v0.9.4
