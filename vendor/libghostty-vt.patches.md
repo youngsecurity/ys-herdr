@@ -228,3 +228,39 @@ just test-one kitty_file_image_survives
 (cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter='experimental PNG')
 just check
 ```
+
+## 0008 preserve OSC 8 links in VT selections
+
+status: active
+
+patch: `vendor/patches/libghostty-vt/0008-preserve-vt-hyperlinks.patch`
+
+herdr issue: none; local fork fix for labeled links in ANSI pane reads
+
+upstream discussion: not opened
+
+upstream pr: not opened
+
+vendored base: `44f2a44df7e8c4a0c6df3f7d872ef3d7ead88e51`
+
+local files:
+
+- `vendor/libghostty-vt/src/terminal/formatter.zig`
+
+reason: The screen hyperlink option restores cursor state, not links on
+selected cells. Reuse the formatter's existing run detection to emit balanced
+OSC 8 links around labels. Omit parameters and reject invalid UTF-8 or control
+characters in destinations. Close links before emitted line breaks so a line
+limit cannot discard the opening sequence while retaining its label.
+
+remove when: the vendored VT formatter preserves safe cell links in selections
+without leaking links across line breaks, gaps or selection boundaries, and
+the pane read regressions pass without this patch.
+
+verification:
+
+```sh
+just test-one osc8
+(cd vendor/libghostty-vt && zig build test-lib-vt -Dtest-filter=formatter)
+just maintenance-test
+```
