@@ -258,10 +258,9 @@ Do not use GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue
 
 ## Release Channels
 
-This section is maintainer-only for release actions. If the acting GitHub
-account is not a verified maintainer, do not run release commands, push release
-assets, or modify release channel files; follow the external contributor
-guardrail.
+Joe (`@yousecjoe`) has release authority over `youngsecurity/ys-herdr`. With his explicit approval, agents may tag, build, and publish fork releases using the fork procedure below.
+
+For upstream `herdrdev/herdr`, only verified maintainers may run release commands, push release assets, or modify release channel files.
 
 Herdr has one main branch and two update channels. Normal previews select a commit from `master`. Stable promotes a published preview, never the latest `master`. There is no long-lived release or preview branch.
 
@@ -318,7 +317,7 @@ The Windows archive must contain `herdr.exe` and its app-local ConPTY runtime. D
 
 ### Fork releases (youngsecurity/ys-herdr)
 
-This subsection applies only in the `youngsecurity/ys-herdr` fork, where it replaces the release steps above. The fork owner cuts fork releases.
+This procedure replaces the upstream release steps for `youngsecurity/ys-herdr` only.
 
 Young Security maintains this fork and ships its own fixes without waiting for upstream. Fork releases are versioned `X.Y.Z+ys.N`: `X.Y.Z` is the upstream base the release was cut on and `N` is the fork counter. Another fork release on the same base increments `N`. Adopting a newer upstream base resets `N` to 1. Never publish a bare `X.Y.Z` from the fork.
 
