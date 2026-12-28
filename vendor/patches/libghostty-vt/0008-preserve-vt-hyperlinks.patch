@@ -1,0 +1,164 @@
+diff --git a/vendor/libghostty-vt/src/terminal/formatter.zig b/vendor/libghostty-vt/src/terminal/formatter.zig
+index 4feedda5..b59e7837 100644
+--- a/vendor/libghostty-vt/src/terminal/formatter.zig
++++ b/vendor/libghostty-vt/src/terminal/formatter.zig
+@@ -7,6 +7,7 @@ const color = @import("color.zig");
+ const size = @import("size.zig");
+ const charsets = @import("charsets.zig");
+ const hyperlink = @import("hyperlink.zig");
++const osc_encoding = @import("osc/encoding.zig");
+ const kitty = @import("kitty.zig");
+ const modespkg = @import("modes.zig");
+ const Screen = @import("Screen.zig");
+@@ -1172,9 +1173,9 @@ pub const PageFormatter = struct {
+         else
+             true;
+
+-        // Track hyperlink state for HTML output. We need to close </a> tags
+-        // when the hyperlink changes or ends.
++        // Track even rejected runs by ID so we check the URI only once per run.
+         var current_hyperlink_id: ?hyperlink.Id = null;
++        var hyperlink_open = false;
+
+         for (start_y..end_y + 1) |y_usize| {
+             const y: size.CellCountInt = @intCast(y_usize);
+@@ -1222,6 +1223,14 @@ pub const PageFormatter = struct {
+             }
+
+             if (blank_rows > 0) {
++                // VT lines may be selected independently. Unwrapped soft wraps
++                // have no newline, so a single link can span those rows.
++                if (emit == .vt) {
++                    if (hyperlink_open) try self.formatHyperlinkClose(emit, writer);
++                    current_hyperlink_id = null;
++                    hyperlink_open = false;
++                }
++
+                 // Reset style before emitting newlines to prevent background
+                 // colors from bleeding into the next line's leading cells.
+                 if (!style.default()) {
+@@ -1332,6 +1341,13 @@ pub const PageFormatter = struct {
+                     .spacer_head, .spacer_tail => continue,
+                 }
+
++                // End VT links before any deferred spaces or style resets.
++                if (emit == .vt and !cell.hyperlink and current_hyperlink_id != null) {
++                    if (hyperlink_open) try self.formatHyperlinkClose(emit, writer);
++                    current_hyperlink_id = null;
++                    hyperlink_open = false;
++                }
++
+                 // If we have a zero value, then we accumulate a counter. We
+                 // only want to turn zero values into spaces if we have a non-zero
+                 // char sometime later.
+@@ -1456,10 +1472,7 @@ pub const PageFormatter = struct {
+
+                 // Hyperlink state
+                 hyperlink: {
+-                    // We currently only emit hyperlinks for HTML. In the
+-                    // future we can support emitting OSC 8 hyperlinks for
+-                    // VT output as well.
+-                    if (comptime emit != .html) break :hyperlink;
++                    if (comptime !formatStyled(emit)) break :hyperlink;
+
+                     // Get the hyperlink ID. This ID is our internal ID,
+                     // not necessarily the OSC8 ID.
+@@ -1472,16 +1485,10 @@ pub const PageFormatter = struct {
+                     // identical hyperlink state and we do nothing.
+                     if (current_hyperlink_id == link_id_) break :hyperlink;
+
+-                    // If our prior hyperlink ID was non-null, we need to
+-                    // close it because the ID has changed.
+-                    if (current_hyperlink_id != null) {
+-                        try self.formatHyperlinkClose(emit, writer);
+-                        current_hyperlink_id = null;
+-                    }
+-
+-                    // Set our current hyperlink ID
++                    if (hyperlink_open) try self.formatHyperlinkClose(emit, writer);
++                    hyperlink_open = false;
++                    current_hyperlink_id = link_id_;
+                     const link_id = link_id_ orelse break :hyperlink;
+-                    current_hyperlink_id = link_id;
+
+                     // Emit the opening hyperlink tag
+                     const uri = uri: {
+@@ -1491,11 +1498,15 @@ pub const PageFormatter = struct {
+                         );
+                         break :uri link.uri.offset.ptr(self.page.memory)[0..link.uri.len];
+                     };
++                    // Never replay untrusted parameters or embed controls in OSC 8.
++                    if (emit == .vt and (uri.len == 0 or !osc_encoding.isSafeUtf8(uri)))
++                        break :hyperlink;
+                     try self.formatHyperlinkOpen(
+                         emit,
+                         writer,
+                         uri,
+                     );
++                    hyperlink_open = true;
+
+                     // If we have a point map, we map the hyperlink to
+                     // this cell.
+@@ -1555,8 +1566,8 @@ pub const PageFormatter = struct {
+         // If the style is non-default, we need to close our style tag.
+         if (!style.default()) try self.formatStyleClose(emit, writer);
+
+-        // Close any open hyperlink for HTML output
+-        if (current_hyperlink_id != null) try self.formatHyperlinkClose(emit, writer);
++        // Hyperlink IDs are page-local. Never leave the selection linked.
++        if (hyperlink_open) try self.formatHyperlinkClose(emit, writer);
+
+         // Close the monospace wrapper for HTML output
+         if (comptime emit == .html) {
+@@ -1592,7 +1603,7 @@ pub const PageFormatter = struct {
+     ///   - The codepoint map is empty.
+     ///   - For styled formats, `run_style_id` is the valid interned
+     ///     page-local id of the currently active style.
+-    ///   - For HTML, no hyperlink is currently open.
++    ///   - For styled formats, `run_hyperlink_id` identifies the current run.
+     ///
+     /// `run_x`/`run_y` are the page coordinates of `cells[0]`, used for
+     /// point map tracking.
+@@ -1658,6 +1669,8 @@ pub const PageFormatter = struct {
+                 // blank; anything else (including spaces) is written
+                 // so that styling is preserved.
+                 if (cp == 0 and cell.wide == .narrow and run_style_id == 0) {
++                    // Let the slow path close the link before a cursor gap.
++                    if (emit == .vt and run_hyperlink_id != null) break;
+                     pending += 1;
+                     continue;
+                 }
+@@ -1677,9 +1690,8 @@ pub const PageFormatter = struct {
+
+             // Hyperlink state must be stable within a run: any non-blank
+             // cell must belong to the currently open hyperlink (or none).
+-            // Transitions take the slow path. This is checked after blank
+-            // accounting because blank cells never touch hyperlink state.
+-            if (comptime emit == .html) {
++            // Transitions take the slow path.
++            if (comptime formatStyled(emit)) {
+                 if (cell.hyperlink) {
+                     const run_id = run_hyperlink_id orelse break;
+                     const cell_id = self.page.lookupHyperlink(cell) orelse break;
+@@ -2080,9 +2092,9 @@ pub const PageFormatter = struct {
+         uri: []const u8,
+     ) std.Io.Writer.Error!void {
+         switch (emit) {
+-            .plain, .vt => unreachable,
++            .plain => unreachable,
++            .vt => try writer.print("\x1b]8;;{s}\x1b\\", .{uri}),
+
+-            // layout since we're primarily using it as a CSS wrapper.
+             .html => {
+                 try writer.writeAll("<a href=\"");
+                 for (uri) |byte| try self.writeCodepoint(
+@@ -2102,7 +2114,8 @@ pub const PageFormatter = struct {
+     ) std.Io.Writer.Error!void {
+         const str: []const u8 = switch (emit) {
+             .html => "</a>",
+-            .plain, .vt => return,
++            .vt => "\x1b]8;;\x1b\\",
++            .plain => return,
+         };
+
+         try writer.writeAll(str);

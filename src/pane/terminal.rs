@@ -5991,6 +5991,88 @@ mod tests {
     }
 
     #[test]
+    fn ansi_reads_preserve_osc8_labels_without_changing_plain_text() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+        terminal.write(
+            b"\x1b[4m\x1b]8;id=pi;https://example.org/a;b\x1b\\docs\x1b]8;;\x1b\\\x1b[0m tail",
+        );
+        assert_eq!(
+            terminal.viewport_hyperlink_uri(0, 0).unwrap().as_deref(),
+            Some("https://example.org/a;b")
+        );
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+
+        for ansi in [
+            pane.visible_ansi(),
+            pane.recent_ansi(3),
+            pane.recent_unwrapped_ansi(3),
+        ] {
+            assert_eq!(
+                ansi,
+                "\x1b[0m\x1b[4m\x1b]8;;https://example.org/a;b\x1b\\docs\x1b]8;;\x1b\\\x1b[0m tail"
+            );
+        }
+        assert_eq!(pane.visible_text(), "docs tail\n");
+        assert_eq!(pane.recent_text(3), "docs tail\n");
+        assert_eq!(pane.recent_unwrapped_text(3), "docs tail");
+    }
+
+    #[test]
+    fn ansi_osc8_runs_respect_scrollback_wraps_and_row_limits() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(5, 2, 100).unwrap();
+        let open = "\x1b]8;;https://example.org\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        terminal.write(format!("{open}ABCDEFGHIJ{close}\r\ntail").as_bytes());
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+
+        let last_two = format!("{open}FGHIJ{close}\r\ntail");
+        assert_eq!(pane.visible_ansi(), last_two);
+        assert_eq!(pane.recent_unwrapped_ansi(2), last_two);
+        assert_eq!(
+            pane.recent_ansi(3),
+            format!("{open}ABCDE{close}\r\n{last_two}")
+        );
+        assert_eq!(
+            pane.recent_unwrapped_ansi(3),
+            format!("{open}ABCDEFGHIJ{close}\r\ntail")
+        );
+        assert_eq!(pane.recent_unwrapped_text(3), "ABCDEFGHIJ\ntail");
+    }
+
+    #[test]
+    fn ansi_osc8_runs_close_at_gaps_link_changes_and_selection_end() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(40, 2, 100).unwrap();
+        let a = "\x1b]8;;https://example.org/a\x1b\\";
+        let b = "\x1b]8;;https://example.org/日本\x1b\\";
+        let close = "\x1b]8;;\x1b\\";
+        terminal.write(format!("x{a}one\x1b[2Ctwo{b}界e\u{301}").as_bytes());
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+
+        assert_eq!(
+            pane.visible_ansi(),
+            format!("x{a}one{close}  {a}two{close}{b}界e\u{301}{close}")
+        );
+    }
+
+    #[test]
+    fn ansi_osc8_omits_unsafe_destinations_but_keeps_labels() {
+        for unsafe_bytes in [b"\x7f".as_slice(), b"\xc2\x9c", b"\xff"] {
+            let (tx, _rx) = mpsc::channel(4);
+            let mut terminal = crate::ghostty::Terminal::new(40, 2, 100).unwrap();
+            terminal.write(b"\x1b]8;;https://example.org/");
+            terminal.write(unsafe_bytes);
+            terminal.write(b"bad\x07label\x1b]8;;\x07 ok");
+            let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+
+            assert_eq!(pane.visible_ansi(), "label ok");
+            assert_eq!(pane.recent_unwrapped_ansi(2), "label ok");
+        }
+    }
+
+    #[test]
     fn recent_ansi_can_read_styled_scrollback() {
         let (tx, _rx) = mpsc::channel(4);
         let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
