@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.9.5+ys.2] - 2026-12-28
+
+This is the first published Young Security build of Herdr, based on upstream v0.9.5. Install the Linux binary by hand from https://github.com/youngsecurity/ys-herdr/releases. The fork does not self-update. It includes the client link fixes and update safeguards recorded under 0.9.5+ys.1 in the changelog.
+
+### Fixed
+- ANSI pane reads keep the destination of labeled OSC 8 hyperlinks, including links that wrap across rows. Compatible clients such as Collie can open the label without displaying a raw URL. Plain-text reads still return just the label. See https://github.com/youngsecurity/ys-herdr/pull/14.
+
+### Upgrading
+- The running server must use the new binary to expose these links. Reattaching a client alone is not enough. Save your work before stopping a server, since a normal restart ends live pane processes.
+
 ## [0.9.5+ys.1] - 2026-12-24
 
 This is the first Young Security fork release, cut on upstream v0.9.5. Fork versions are `X.Y.Z+ys.N`: the upstream base plus a fork counter. Install fork releases by hand from https://github.com/youngsecurity/ys-herdr/releases. The link fix below is in the client, so replace the binary and reattach. The running server does not need a restart.
