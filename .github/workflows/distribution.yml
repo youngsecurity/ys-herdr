@@ -65,6 +65,26 @@ jobs:
       - name: Test documentation lifecycle
         run: bun test scripts/docs/*.test.ts
 
+      - name: Fetch pinned documentation tags for the fork
+        if: github.repository == 'youngsecurity/ys-herdr'
+        run: |
+          # Only the runner needs these refs. versions.mjs checks their commits against the manifest.
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { versions } = require('./docs/versions/manifest.json');
+          const refs = versions.filter(entry => entry.commit).map(({ tag }) => {
+            if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag)) {
+              throw new Error(`Invalid upstream documentation tag: ${tag}`);
+            }
+            const ref = `refs/tags/${tag}`;
+            return `${ref}:${ref}`;
+          });
+          if (refs.length) {
+            execFileSync('git', ['fetch', '--atomic', '--no-tags',
+              'https://github.com/herdrdev/herdr.git', ...refs], { stdio: 'inherit' });
+          }
+          NODE
+
       - name: Validate published contract
         run: |
           python3 scripts/agent_detection_manifest_check.py --require-published
